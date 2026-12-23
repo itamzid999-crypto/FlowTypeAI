@@ -1,8 +1,9 @@
+
 package com.flowtype.ai.speech
 
 /**
- * Deterministic on-device Bengali-to-Banglish phonetic transliterator.
- * Preserves Latin/English words untouched and never translates meaning.
+ * Bengali to Banglish phonetic transliterator.
+ * Preserves English words and does not translate meaning.
  */
 object BanglishTransliterator {
 
@@ -25,14 +26,15 @@ object BanglishTransliterator {
         'ত' to "t", 'থ' to "th", 'দ' to "d", 'ধ' to "dh", 'ন' to "n",
         'প' to "p", 'ফ' to "f", 'ব' to "b", 'ভ' to "bh", 'ম' to "m",
         'য' to "j", 'র' to "r", 'ল' to "l", 'শ' to "sh", 'ষ' to "sh",
-        'স' to "s", 'হ' to "h", 'ড়' to "r", 'ঢ়' to "rh", 'য়' to "y",
-        'ড়' to "r", 'ঢ়' to "rh", 'য়' to "y", 'ৎ' to "t", 'ং' to "ng",
-        'ঃ' to "h", 'ঁ' to "n"
+        'স' to "s", 'হ' to "h",
+        'ড়' to "r", 'ঢ়' to "rh", 'য়' to "y",
+        'ৎ' to "t", 'ং' to "ng", 'ঃ' to "h", 'ঁ' to "n"
     )
 
     private val digits = mapOf(
-        '০' to '0', '১' to '1', '২' to '2', '৩' to '3', '৪' to '4',
-        '৫' to '5', '৬' to '6', '৭' to '7', '৮' to '8', '৯' to '9'
+        '০' to '0', '১' to '1', '২' to '2', '৩' to '3',
+        '৪' to '4', '৫' to '5', '৬' to '6', '৭' to '7',
+        '৮' to '8', '৯' to '9'
     )
 
     private val wordOverrides = mapOf(
@@ -69,7 +71,9 @@ object BanglishTransliterator {
 
     fun transliterate(input: String): String {
         if (input.isBlank()) return input
+
         val tokenRegex = Regex("([\\u0980-\\u09FF]+)")
+
         return tokenRegex.replace(input) { match ->
             val word = match.value
             wordOverrides[word] ?: transliterateWord(word)
@@ -77,39 +81,61 @@ object BanglishTransliterator {
     }
 
     private fun transliterateWord(word: String): String {
-        val sb = StringBuilder(word.length * 2)
+        val result = StringBuilder(word.length * 2)
         var i = 0
+
         while (i < word.length) {
             val ch = word[i]
             val next = word.getOrNull(i + 1)
 
             when {
-                vowels.containsKey(ch) -> sb.append(vowels[ch])
-                digits.containsKey(ch) -> sb.append(digits[ch])
-                ch == '।' -> sb.append('.')
-                ch == '্' -> {
-                    // Virama suppresses inherent vowel; skip.
+                vowels.containsKey(ch) -> {
+                    result.append(vowels[ch])
                 }
+
+                digits.containsKey(ch) -> {
+                    result.append(digits[ch])
+                }
+
+                ch == '।' -> {
+                    result.append('.')
+                }
+
+                ch == '্' -> {
+                    // Virama suppresses inherent vowel.
+                }
+
                 consonants.containsKey(ch) -> {
-                    sb.append(consonants[ch])
+                    result.append(consonants[ch])
+
                     when {
                         next != null && vowelSigns.containsKey(next) -> {
-                            sb.append(vowelSigns[next])
+                            result.append(vowelSigns[next])
                             i++
                         }
+
                         next == '্' -> {
                             i++
                         }
-                        next != null && consonants.containsKey(next) && i < word.length - 1 -> {
-                            sb.append('o')
+
+                        next != null && consonants.containsKey(next) -> {
+                            result.append('o')
                         }
                     }
                 }
-                vowelSigns.containsKey(ch) -> sb.append(vowelSigns[ch])
-                else -> sb.append(ch)
+
+                vowelSigns.containsKey(ch) -> {
+                    result.append(vowelSigns[ch])
+                }
+
+                else -> {
+                    result.append(ch)
+                }
             }
+
             i++
         }
-        return sb.toString()
+
+        return result.toString()
     }
 }
