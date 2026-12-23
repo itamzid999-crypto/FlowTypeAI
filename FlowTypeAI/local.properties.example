@@ -1,0 +1,6 @@
+# Copy this file to local.properties (never commit local.properties to Git).
+# sdk.dir=/path/to/Android/Sdk
+
+# Optional HTTPS backend proxy endpoint that holds your AI provider key server-side.
+# Example: https://your-proxy.example.com/api/cleanup
+FLOWTYPE_API_PROXY_URL=

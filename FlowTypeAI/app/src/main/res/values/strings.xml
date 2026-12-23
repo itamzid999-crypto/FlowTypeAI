@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">FlowType AI</string>
+    <string name="notification_channel_name">FlowType Floating Assistant</string>
+    <string name="notification_channel_desc">Shows when the FlowType AI floating bubble is active above other apps.</string>
+    <string name="notification_title">FlowType AI is ready</string>
+    <string name="notification_text">Tap the floating bubble to dictate in Bangla, English, or Banglish.</string>
+    <string name="notification_recording_text">Listening for voice dictation…</string>
+    <string name="notification_action_hide">Hide</string>
+    <string name="accessibility_service_label">FlowType AI Text Insertion</string>
+    <string name="accessibility_service_description">Inserts voice-dictated text into the currently focused editable field when you tap Confirm. Never reads unrelated screen content and never submits messages automatically.</string>
+</resources>
