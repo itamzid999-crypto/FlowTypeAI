@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.Toast
@@ -57,6 +58,7 @@ import kotlinx.coroutines.launch
 import java.util.UUID
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlin.math.abs
 
 class OverlayBubbleService : Service(), LifecycleOwner, ViewModelStoreOwner, SavedStateRegistryOwner {
 
@@ -76,6 +78,10 @@ class OverlayBubbleService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
     private var pillView: ComposeView? = null
     private var pillParams: WindowManager.LayoutParams? = null
     private var imeWatchJob: Job? = null
+    // Idle pill position (absolute px, TOP|START gravity). Saved in prefs.
+    private var idleX = 0
+    private var idleY = 0
+    @Volatile private var dragging = false
     private var accessibilityHintShown = false
 
     private var collectJob: Job? = null
@@ -198,43 +204,56 @@ class OverlayBubbleService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
     }
 
     /**
-     * Single fixed pill overlay, bottom-center (Wispr-Flow-inspired).
-     * Not draggable. Window bounds exactly match the pill/bar so the whole
-     * surface receives touches — no dead transparent areas. The bar lifts
-     * above the keyboard automatically when the IME is visible.
+     * Wispr-Flow-inspired pill overlay. Idle pill is draggable anywhere
+     * (tap = expand/listen, drag past ~10dp = move, position remembered).
+     * Window bounds exactly match the pill/bar so the whole surface
+     * receives touches. Lifts above the keyboard while it is open, then
+     * returns to the saved position.
      */
+    @SuppressLint("ClickableViewAccessibility")
     private fun showPill() {
         if (pillView != null) return
         val density = resources.displayMetrics.density
+        val metrics = resources.displayMetrics
+        val pillW = (220 * density).toInt()
+        val pillH = (48 * density).toInt()
+        val settings = app.preferencesRepository.settings.value
+        idleX = if (settings.bubbleX >= 0) settings.bubbleX
+            else (metrics.widthPixels - pillW) / 2
+        idleY = if (settings.bubbleX >= 0) settings.bubbleY
+            else metrics.heightPixels - pillH - (24 * density).toInt()
+        idleX = idleX.coerceIn(0, (metrics.widthPixels - pillW).coerceAtLeast(0))
+        idleY = idleY.coerceIn(0, (metrics.heightPixels - pillH).coerceAtLeast(0))
+
         val params = WindowManager.LayoutParams(
-            (220 * density).toInt(),
-            (48 * density).toInt(),
+            pillW,
+            pillH,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             // NOT_FOCUSABLE: the target text field keeps focus for direct insertion.
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            x = 0
-            y = (24 * density).toInt()
+            gravity = Gravity.TOP or Gravity.START
+            x = idleX
+            y = idleY
         }
 
         val view = ComposeView(this).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
             attachOwners(this)
             setContent {
-                val settings by app.preferencesRepository.settings.collectAsState()
+                val settingsState by app.preferencesRepository.settings.collectAsState()
                 val speechState by speechManager.state.collectAsState()
                 val expanded by _isExpanded.collectAsState()
                 val isProcessing by _aiProcessing.collectAsState()
-                FlowTypeTheme(darkTheme = settings.themeMode == ThemeMode.DARK) {
+                FlowTypeTheme(darkTheme = settingsState.themeMode == ThemeMode.DARK) {
                     FlowPillBar(
                         expanded = expanded,
                         recognitionPhase = speechState.phase,
                         isAiProcessing = isProcessing,
                         waveformBars = speechState.waveformBars,
-                        languageLabel = settings.selectedLanguage.displayLabel,
+                        languageLabel = settingsState.selectedLanguage.displayLabel,
                         hasText = speechState.finalText.isNotBlank() ||
                             speechState.partialText.isNotBlank(),
                         onCancel = { cancelAndCollapse() },
@@ -245,30 +264,95 @@ class OverlayBubbleService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
             }
         }
 
+        // Drag handling, idle state only. Small movement = tap (falls through
+        // to Compose clickable); past threshold we consume and move window.
+        var downRawX = 0f
+        var downRawY = 0f
+        var startX = 0
+        var startY = 0
+        val threshold = 10 * density
+        view.setOnTouchListener { _, event ->
+            if (_isExpanded.value) return@setOnTouchListener false
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    startX = idleX
+                    startY = idleY
+                    dragging = false
+                    false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - downRawX
+                    val dy = event.rawY - downRawY
+                    if (!dragging && (abs(dx) > threshold || abs(dy) > threshold)) {
+                        dragging = true
+                    }
+                    if (dragging) {
+                        idleX = (startX + dx.toInt())
+                            .coerceIn(0, (metrics.widthPixels - params.width).coerceAtLeast(0))
+                        idleY = (startY + dy.toInt())
+                            .coerceIn(0, (metrics.heightPixels - params.height).coerceAtLeast(0))
+                        params.x = idleX
+                        params.y = idleY
+                        try {
+                            windowManager.updateViewLayout(view, params)
+                        } catch (_: Exception) {
+                            // Detached mid-drag.
+                        }
+                        true
+                    } else false
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (dragging) {
+                        dragging = false
+                        app.preferencesRepository.updateBubblePosition(idleX, idleY)
+                        true
+                    } else false
+                }
+                else -> false
+            }
+        }
+
         pillParams = params
         pillView = view
         windowManager.addView(view, params)
         watchKeyboardHeight()
     }
 
-    /** Keep the fixed pill just above the keyboard when it is open. */
+    /**
+     * Saved position wins; only nudge up while the keyboard would cover
+     * the pill, and return to the saved spot when it closes.
+     */
     private fun watchKeyboardHeight() {
         imeWatchJob?.cancel()
         imeWatchJob = serviceScope.launch {
-            val baseOffset = (24 * resources.displayMetrics.density).toInt()
             var lastY = -1
             while (isActive) {
-                val imeHeight = FlowTypeAccessibilityService.imeHeightPx()
-                val targetY = if (imeHeight > 0) imeHeight + (12 * resources.displayMetrics.density).toInt() else baseOffset
                 val view = pillView
                 val params = pillParams
-                if (view != null && params != null && targetY != lastY) {
-                    lastY = targetY
-                    params.y = targetY
-                    try {
-                        windowManager.updateViewLayout(view, params)
-                    } catch (_: Exception) {
-                        // View detached; next loop will see pillView == null.
+                if (view != null && params != null && !dragging) {
+                    val density = resources.displayMetrics.density
+                    val screenH = resources.displayMetrics.heightPixels
+                    val imeHeight = FlowTypeAccessibilityService.imeHeightPx()
+                    val baseY = if (_isExpanded.value) {
+                        // Expanded bar sits bottom-anchored on the idle pill.
+                        idleY - ((56 - 48) * density).toInt()
+                    } else idleY
+                    val targetY = if (imeHeight > 0) {
+                        val maxY = screenH - imeHeight - params.height - (12 * density).toInt()
+                        minOf(baseY, maxY.coerceAtLeast(0))
+                    } else baseY
+                    if (targetY != lastY && params.y != targetY) {
+                        lastY = targetY
+                        params.y = targetY
+                        try {
+                            windowManager.updateViewLayout(view, params)
+                        } catch (_: Exception) {
+                            // View detached.
+                        }
+                    } else if (params.y == targetY) {
+                        lastY = targetY
                     }
                 }
                 delay(400)
@@ -280,8 +364,16 @@ class OverlayBubbleService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
         val view = pillView ?: return
         val params = pillParams ?: return
         val density = resources.displayMetrics.density
-        params.width = ((if (expanded) 320 else 220) * density).toInt()
-        params.height = ((if (expanded) 56 else 48) * density).toInt()
+        val metrics = resources.displayMetrics
+        val newW = ((if (expanded) 320 else 220) * density).toInt()
+        val newH = ((if (expanded) 56 else 48) * density).toInt()
+        // Anchor on the idle pill: same center horizontally, same bottom.
+        params.width = newW
+        params.height = newH
+        params.x = (idleX + ((220 * density).toInt() - newW) / 2)
+            .coerceIn(0, (metrics.widthPixels - newW).coerceAtLeast(0))
+        params.y = (idleY + (48 * density).toInt() - newH)
+            .coerceIn(0, (metrics.heightPixels - newH).coerceAtLeast(0))
         try {
             windowManager.updateViewLayout(view, params)
         } catch (_: Exception) {
