@@ -1,6 +1,9 @@
 package com.flowtype.ai.ui.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -175,23 +178,48 @@ fun LanguageSelectorGrid(
     }
 }
 
+/**
+ * 2D voice-reactive waveform: each bar springs smoothly toward the live
+ * RMS level, with a soft glowing orb behind the bars that scales and
+ * pulses with the voice. Lightweight Canvas drawing only.
+ */
 @Composable
 fun LiveWaveformView(
     bars: List<Float>,
     isActive: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val activeColor = MaterialTheme.colorScheme.primary
-    val idleColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
-    val transition = rememberInfiniteTransition(label = "waveIdle")
+    val transition = rememberInfiniteTransition(label = "wavePulse")
     val pulse by transition.animateFloat(
-        initialValue = 0.9f,
-        targetValue = 1.1f,
+        initialValue = 0.92f,
+        targetValue = 1.08f,
         animationSpec = infiniteRepeatable(
-            animation = tween(700, easing = FastOutSlowInEasing),
+            animation = tween(650, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "pulse"
+    )
+    // Smooth per-bar spring animation toward the latest RMS values.
+    val animatedBars = bars.mapIndexed { index, amplitude ->
+        val target = if (isActive) amplitude.coerceIn(0.12f, 1f) else 0.12f
+        val animated by animateFloatAsState(
+            targetValue = target,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            ),
+            label = "bar$index"
+        )
+        animated
+    }
+    val level = animatedBars.maxOrNull() ?: 0.12f
+    val orbScale by animateFloatAsState(
+        targetValue = if (isActive) 0.7f + level * 0.9f else 0.7f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioLowBouncy,
+            stiffness = Spring.StiffnessLow
+        ),
+        label = "orbScale"
     )
 
     Canvas(
@@ -199,19 +227,42 @@ fun LiveWaveformView(
             .fillMaxWidth()
             .height(44.dp)
     ) {
-        val count = bars.size.coerceAtLeast(1)
+        val center = Offset(size.width / 2f, size.height / 2f)
+        // Glowing orb behind the bars, breathing with the voice level.
+        val orbRadius = (size.height * 0.42f) * orbScale * pulse
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    Color(0xFF38BDF8).copy(alpha = if (isActive) 0.55f else 0.18f),
+                    Color(0xFF818CF8).copy(alpha = if (isActive) 0.28f else 0.08f),
+                    Color.Transparent
+                ),
+                center = center,
+                radius = orbRadius.coerceAtLeast(1f)
+            ),
+            radius = orbRadius.coerceAtLeast(1f),
+            center = center
+        )
+
+        val count = animatedBars.size.coerceAtLeast(1)
         val gap = 4.dp.toPx()
         val barWidth = ((size.width - gap * (count - 1)) / count).coerceAtLeast(3f)
         val maxHeight = size.height
-        val color = if (isActive) activeColor else idleColor
-
-        bars.forEachIndexed { index, amplitude ->
-            val factor = if (isActive) amplitude.coerceIn(0.14f, 1f) * pulse else 0.14f
+        animatedBars.forEachIndexed { index, amplitude ->
+            val factor = (amplitude * pulse).coerceIn(0.10f, 1f)
             val h = (maxHeight * factor).coerceIn(6f, maxHeight)
             val x = index * (barWidth + gap)
             val y = (maxHeight - h) / 2f
+            // Sky -> violet gradient across the bars.
+            val t = if (count > 1) index.toFloat() / (count - 1) else 0f
+            val barColor = Color(
+                red = 0.22f + 0.29f * t,
+                green = 0.74f - 0.19f * t,
+                blue = 0.97f,
+                alpha = if (isActive) (0.55f + factor * 0.45f).coerceAtMost(1f) else 0.35f
+            )
             drawRoundRect(
-                color = color.copy(alpha = if (isActive) (0.45f + factor * 0.55f).coerceAtMost(1f) else 0.35f),
+                color = barColor,
                 topLeft = Offset(x, y),
                 size = Size(barWidth, h),
                 cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)

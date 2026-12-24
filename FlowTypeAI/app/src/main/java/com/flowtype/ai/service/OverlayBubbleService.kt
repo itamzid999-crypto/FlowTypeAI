@@ -470,9 +470,12 @@ class OverlayBubbleService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
         if (confirmJob?.isActive == true) return
         confirmJob = serviceScope.launch {
             if (speechManager.state.value.phase == RecognitionPhase.LISTENING) {
+                // Grace period so the last syllable is not cut off when
+                // ✓ is tapped right at the end of a word.
+                delay(500)
                 speechManager.stopListening()
             }
-            val done = withTimeoutOrNull(6_000) {
+            val done = withTimeoutOrNull(8_000) {
                 speechManager.state.first {
                     it.phase == RecognitionPhase.IDLE || it.phase == RecognitionPhase.ERROR
                 }

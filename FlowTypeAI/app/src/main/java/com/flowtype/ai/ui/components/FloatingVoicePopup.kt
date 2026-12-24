@@ -1,5 +1,11 @@
 package com.flowtype.ai.ui.components
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -32,9 +38,11 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -304,8 +312,28 @@ fun FlowPillBar(
         shadowElevation = 12.dp
     ) {
         if (!expanded) {
+            // Subtle breathing animation so the idle pill feels alive.
+            val breatheTransition = rememberInfiniteTransition(label = "pillBreathe")
+            val breathe by breatheTransition.animateFloat(
+                initialValue = 1f,
+                targetValue = 1.035f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(1400, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse
+                ),
+                label = "breathe"
+            )
+            val dotPhase by breatheTransition.animateFloat(
+                initialValue = 0f,
+                targetValue = 6.283f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(1600, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Restart
+                ),
+                label = "dotPhase"
+            )
             Row(
-                modifier = Modifier.fillMaxWidth().height(48.dp).clickable(onClick = onPillTap).padding(horizontal = 14.dp),
+                modifier = Modifier.fillMaxWidth().height(48.dp).scale(breathe).clickable(onClick = onPillTap).padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center
             ) {
@@ -318,9 +346,10 @@ fun FlowPillBar(
                 Spacer(Modifier.width(6.dp))
                 // Tiny static wave dots
                 Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
-                    listOf(6, 12, 8, 14, 7).forEach { h ->
+                    listOf(6, 12, 8, 14, 7).forEachIndexed { i, h ->
+                        val wave = 0.75f + 0.45f * kotlin.math.sin(dotPhase + i * 0.9f)
                         Box(
-                            Modifier.width(3.dp).height(h.dp)
+                            Modifier.width(3.dp).height((h * wave).dp)
                                 .clip(RoundedCornerShape(50))
                                 .background(Color(0xFF38BDF8))
                         )
