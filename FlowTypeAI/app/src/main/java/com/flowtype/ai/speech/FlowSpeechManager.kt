@@ -2,8 +2,11 @@ package com.flowtype.ai.speech
 
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.speech.RecognitionListener
+import android.speech.RecognitionSupport
+import android.speech.RecognitionSupportCallback
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import com.flowtype.ai.data.model.LanguageMode
@@ -25,7 +28,8 @@ data class SpeechUiState(
     val partialText: String = "",
     val finalText: String = "",
     val errorMessage: String? = null,
-    val waveformBars: List<Float> = List(24) { 0.12f }
+    val waveformBars: List<Float> = List(24) { 0.12f },
+    val detectedLanguage: String? = null
 )
 
 class FlowSpeechManager(private val context: Context) {
@@ -56,6 +60,7 @@ class FlowSpeechManager(private val context: Context) {
         val instance = SpeechRecognizer.createSpeechRecognizer(context)
         recognizer = instance
         instance.setRecognitionListener(createListener())
+        checkSupportAndDownloadModels(instance, language)
 
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -68,31 +73,48 @@ class FlowSpeechManager(private val context: Context) {
             putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, false)
             putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false)
             if (language == LanguageMode.MIXED || language == LanguageMode.BANGLISH) {
-                // NOTE: there is no EXTRA_ADDITIONAL_LANGUAGES in Android.
-                // Correct mechanism (Google Speech Services): language
-                // detection + language switch with an allowed-language list,
-                // so English words in mixed speech stay English.
-                putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true)
-                putExtra(
-                    RecognizerIntent.EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES,
-                    arrayOf("bn-BD", "en-US")
-                )
-                putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_SWITCH, true)
-                putExtra(
-                    RecognizerIntent.EXTRA_LANGUAGE_SWITCH_ALLOWED_LANGUAGES,
-                    arrayOf("bn-BD", "en-US")
-                )
-                putExtra(
-                    RecognizerIntent.EXTRA_BIASING_STRINGS,
-                    arrayListOf(
-                        "FlowType", "WhatsApp", "Messenger", "Facebook", "YouTube",
-                        "Google", "video", "photo", "call", "message", "online",
-                        "download", "upload", "meeting", "class", "exam", "result",
-                        "hello", "hi", "ok", "okay", "thanks", "thank you",
-                        "please", "sorry", "yes", "no", "good morning",
-                        "good night", "love you", "happy birthday", "bye"
+                // Language detection/switch extras are API 34+ (Android 14+).
+                // CRITICAL: EXTRA_ENABLE_LANGUAGE_SWITCH takes a String
+                // sensitivity (LANGUAGE_SWITCH_*), NOT a boolean — passing
+                // true silently disables switching, which forced English
+                // words into Bangla script (hello -> হাসলো).
+                if (Build.VERSION.SDK_INT >= 34) {
+                    putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true)
+                    putExtra(
+                        RecognizerIntent.EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES,
+                        arrayListOf("bn-BD", "en-US")
                     )
-                )
+                    putExtra(
+                        RecognizerIntent.EXTRA_ENABLE_LANGUAGE_SWITCH,
+                        RecognizerIntent.LANGUAGE_SWITCH_QUICK_RESPONSE
+                    )
+                    putExtra(
+                        RecognizerIntent.EXTRA_LANGUAGE_SWITCH_ALLOWED_LANGUAGES,
+                        arrayListOf("bn-BD", "en-US")
+                    )
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_SWITCH_MAX_SWITCHES, 20)
+                    // NOTE: do NOT set INITIAL_ACTIVE_DURATION — that would
+                    // only allow switching at the start of the utterance.
+                }
+                if (Build.VERSION.SDK_INT >= 33) {
+                    putExtra(
+                        RecognizerIntent.EXTRA_BIASING_STRINGS,
+                        arrayListOf(
+                            "FlowType", "WhatsApp", "Messenger", "Facebook", "YouTube",
+                            "Google", "video", "photo", "call", "message", "online",
+                            "download", "upload", "meeting", "class", "exam", "result",
+                            "hello", "hi", "ok", "okay", "thanks", "thank you",
+                            "please", "sorry", "yes", "no", "good morning",
+                            "good night", "love you", "happy birthday", "bye",
+                            "sacrifice", "computer", "mobile", "internet", "school",
+                            "college", "student", "teacher", "friend", "problem",
+                            "solution", "question", "answer", "project", "app",
+                            "software", "game", "level", "update", "settings",
+                            "password", "login", "channel", "subscribe", "share",
+                            "comment", "post", "story"
+                        )
+                    )
+                }
             }
         }
 
@@ -109,6 +131,45 @@ class FlowSpeechManager(private val context: Context) {
                 phase = RecognitionPhase.ERROR,
                 errorMessage = ex.localizedMessage ?: "Failed to start microphone recognition."
             )
+        }
+    }
+
+    /**
+     * API 33+: ask the recognizer which languages it supports; if bn-BD or
+     * en-US is supported but its model is not downloaded, trigger the
+     * download — language switch fails without both models on device.
+     * Best-effort only; never blocks listening.
+     */
+    private fun checkSupportAndDownloadModels(recognizer: SpeechRecognizer, language: LanguageMode) {
+        if (Build.VERSION.SDK_INT < 33) return
+        if (language != LanguageMode.MIXED && language != LanguageMode.BANGLISH) return
+        try {
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "bn-BD")
+            }
+            recognizer.checkRecognitionSupport(intent, { it.run() },
+                object : RecognitionSupportCallback {
+                    override fun onSupportResult(support: RecognitionSupport) {
+                        val wanted = listOf("bn-BD", "en-US")
+                        val needsDownload = wanted.any { tag ->
+                            support.supportedOnDeviceLanguages.any {
+                                it.equals(tag, ignoreCase = true)
+                            } && support.installedOnDeviceLanguages.none {
+                                it.equals(tag, ignoreCase = true)
+                            }
+                        }
+                        if (needsDownload && Build.VERSION.SDK_INT >= 34) {
+                            try {
+                                recognizer.triggerModelDownload(intent)
+                            } catch (_: Exception) {
+                                // Model download is best-effort.
+                            }
+                        }
+                    }
+                    override fun onError(error: Int) = Unit
+                })
+        } catch (_: Exception) {
+            // Support check is diagnostic/best-effort only.
         }
     }
 
@@ -303,6 +364,15 @@ class FlowSpeechManager(private val context: Context) {
                     partialText = formatForActiveLanguage(rawPartial),
                     errorMessage = null
                 )
+            }
+        }
+
+        override fun onLanguageDetection(results: Bundle) {
+            val detected = results.getString(
+                SpeechRecognizer.DETECTED_LANGUAGE
+            )
+            if (!detected.isNullOrBlank()) {
+                _state.value = _state.value.copy(detectedLanguage = detected)
             }
         }
 

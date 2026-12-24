@@ -168,7 +168,29 @@ class AiCleanupEngine {
                 "প্লিজ" to "please", "সরি" to "sorry", "ইয়েস" to "yes",
                 "বাই" to "bye", "ওয়েলকাম" to "welcome",
                 "hyalo" to "hello", "helo" to "hello", "oke" to "ok",
-                "plij" to "please", "sori" to "sorry"
+                "plij" to "please", "sori" to "sorry",
+                // English words forced into Bangla script by bn-BD model.
+                "স্যাক্রিফাইস" to "sacrifice", "সেক্রিফাইস" to "sacrifice",
+                "কম্পিউটার" to "computer", "মোবাইল" to "mobile",
+                "ইন্টারনেট" to "internet", "ফেসবুক" to "Facebook",
+                "ইউটিউব" to "YouTube", "হোয়াটসঅ্যাপ" to "WhatsApp",
+                "মেসেঞ্জার" to "Messenger", "ভিডিও" to "video",
+                "ফটো" to "photo", "মেসেজ" to "message",
+                "অনলাইন" to "online", "ডাউনলোড" to "download",
+                "আপলোড" to "upload", "মিটিং" to "meeting",
+                "ক্লাস" to "class", "এক্সাম" to "exam", "রেজাল্ট" to "result",
+                "স্কুল" to "school", "কলেজ" to "college",
+                "ইউনিভার্সিটি" to "university", "স্টুডেন্ট" to "student",
+                "টিচার" to "teacher", "ফ্রেন্ড" to "friend",
+                "প্রবলেম" to "problem", "সলিউশন" to "solution",
+                "কোশ্চেন" to "question", "আনসার" to "answer",
+                "প্রজেক্ট" to "project", "অ্যাপ" to "app",
+                "সফটওয়্যার" to "software", "গেম" to "game",
+                "লেভেল" to "level", "আপডেট" to "update",
+                "সেটিংস" to "settings", "পাসওয়ার্ড" to "password",
+                "লগইন" to "login", "চ্যানেল" to "channel",
+                "সাবস্ক্রাইব" to "subscribe", "শেয়ার" to "share",
+                "কমেন্ট" to "comment", "পোস্ট" to "post", "স্টোরি" to "story"
             )
             for ((bn, en) in words) {
                 text = text.replace(
