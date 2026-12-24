@@ -4,14 +4,7 @@ import com.flowtype.ai.data.model.CleanupMode
 import com.flowtype.ai.data.model.LanguageMode
 import com.flowtype.ai.speech.BanglishTransliterator
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.io.OutputStreamWriter
-import java.net.HttpURLConnection
-import java.net.URL
 
 data class CleanupResult(
     val text: String,
@@ -20,13 +13,10 @@ data class CleanupResult(
 )
 
 /**
- * Configurable AI Smart Cleanup engine.
- * Communicates exclusively with a user-configured HTTPS proxy so no API secrets
- * are ever hardcoded inside the APK.
- *
- * When cloud processing is disabled or no proxy URL is set, deterministic local
- * cleanup removes filler words, normalizes spacing/punctuation, and enforces
- * Banglish transliteration without ever translating.
+ * AI Smart Cleanup engine - fully on-device, no cloud, no proxy, no API key.
+ * Deterministic local cleanup removes filler words, normalizes
+ * spacing/punctuation, and enforces Banglish transliteration without
+ * ever translating.
  */
 class AiCleanupEngine {
 
@@ -53,83 +43,13 @@ class AiCleanupEngine {
             return@withContext CleanupResult(text = scriptNormalized, usedCloudAi = false)
         }
 
-        val canCallProxy = allowCloudProcessing && proxyBaseUrl.startsWith("https://")
-        if (!canCallProxy) {
-            return@withContext CleanupResult(
-                text = localCleanup(scriptNormalized, language),
-                usedCloudAi = false,
-                note = if (!allowCloudProcessing) {
-                    "Local cleanup applied (cloud AI consent is off in Settings)."
-                } else {
-                    "Local cleanup applied (configure an HTTPS proxy URL in Settings for cloud AI)."
-                }
-            )
-        }
-
-        val endpoint = if (proxyBaseUrl.endsWith("/api/cleanup")) {
-            proxyBaseUrl
-        } else {
-            "${proxyBaseUrl.trimEnd('/')}/api/cleanup"
-        }
-
-        var lastError: String? = null
-        repeat(2) { attempt ->
-            try {
-                val payload = JSONObject().apply {
-                    put("text", scriptNormalized)
-                    put("language", language.id)
-                    put("mode", mode.id)
-                }
-
-                val connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    connectTimeout = 8_000
-                    readTimeout = 15_000
-                    doOutput = true
-                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                    setRequestProperty("Accept", "application/json")
-                }
-
-                try {
-                    OutputStreamWriter(connection.outputStream, Charsets.UTF_8).use { writer ->
-                        writer.write(payload.toString())
-                        writer.flush()
-                    }
-
-                    val code = connection.responseCode
-                    val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-                    val body = stream?.let {
-                        BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { reader ->
-                            reader.readText()
-                        }
-                    }.orEmpty()
-
-                    if (code in 200..299) {
-                        val json = JSONObject(body)
-                        val cleaned = json.optString("cleanedText").trim()
-                        if (cleaned.isNotEmpty()) {
-                            return@withContext CleanupResult(text = localCleanup(cleaned, language), usedCloudAi = true)
-                        }
-                        lastError = "Proxy returned an empty response."
-                    } else {
-                        lastError = "Proxy error ($code). Used local cleanup instead."
-                    }
-                } finally {
-                    connection.disconnect()
-                }
-            } catch (ex: Exception) {
-                lastError = ex.localizedMessage ?: "Network error contacting cleanup proxy."
-            }
-
-            if (attempt == 0) {
-                delay(450L)
-            }
-        }
-
-        CleanupResult(
+        // Cloud/proxy cleanup removed in v1.0.3: always local, so
+        // allowCloudProcessing/proxyBaseUrl are ignored even if an old
+        // saved preference still has them set.
+        return@withContext CleanupResult(
             text = localCleanup(scriptNormalized, language),
             usedCloudAi = false,
-            note = lastError
+            note = "Local cleanup applied on this device."
         )
     }
 

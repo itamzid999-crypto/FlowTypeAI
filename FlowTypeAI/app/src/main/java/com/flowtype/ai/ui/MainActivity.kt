@@ -136,11 +136,6 @@ class MainActivity : ComponentActivity() {
                         onSelectCleanupMode = { app.preferencesRepository.updateCleanupMode(it) },
                         onSelectTheme = { app.preferencesRepository.updateThemeMode(it) },
                         onToggleSaveHistory = { app.preferencesRepository.updateSaveHistory(it) },
-                        onToggleCloudProcessing = { app.preferencesRepository.updateAllowCloudProcessing(it) },
-                        onSaveProxyUrl = { url ->
-                            app.preferencesRepository.updateProxyBaseUrl(url)
-                            Toast.makeText(this@MainActivity, "Proxy URL saved.", Toast.LENGTH_SHORT).show()
-                        },
                         onDeleteRecord = { app.preferencesRepository.deleteHistoryRecord(it) },
                         onClearHistory = { app.preferencesRepository.clearHistory() },
                         onOpenInAppDictation = {

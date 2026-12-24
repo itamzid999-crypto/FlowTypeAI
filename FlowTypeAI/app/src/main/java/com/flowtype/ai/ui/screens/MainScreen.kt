@@ -85,8 +85,6 @@ fun MainScreen(
     onSelectCleanupMode: (CleanupMode) -> Unit,
     onSelectTheme: (ThemeMode) -> Unit,
     onToggleSaveHistory: (Boolean) -> Unit,
-    onToggleCloudProcessing: (Boolean) -> Unit,
-    onSaveProxyUrl: (String) -> Unit,
     onDeleteRecord: (String) -> Unit,
     onClearHistory: () -> Unit,
     onOpenInAppDictation: () -> Unit
@@ -150,8 +148,6 @@ fun MainScreen(
                     onSelectCleanupMode = onSelectCleanupMode,
                     onSelectTheme = onSelectTheme,
                     onToggleSaveHistory = onToggleSaveHistory,
-                    onToggleCloudProcessing = onToggleCloudProcessing,
-                    onSaveProxyUrl = onSaveProxyUrl,
                     onResetBubblePosition = onResetBubblePosition,
                     onClearHistory = onClearHistory
                 )
@@ -461,12 +457,9 @@ private fun SettingsTab(
     onSelectCleanupMode: (CleanupMode) -> Unit,
     onSelectTheme: (ThemeMode) -> Unit,
     onToggleSaveHistory: (Boolean) -> Unit,
-    onToggleCloudProcessing: (Boolean) -> Unit,
-    onSaveProxyUrl: (String) -> Unit,
     onResetBubblePosition: () -> Unit,
     onClearHistory: () -> Unit
 ) {
-    var proxyInput by remember(settings.proxyBaseUrl) { mutableStateOf(settings.proxyBaseUrl) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -565,45 +558,7 @@ private fun SettingsTab(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text("Privacy & Cloud Proxy", style = MaterialTheme.typography.titleMedium)
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Allow Cloud AI Cleanup", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                            Text(
-                                "Only sends transcript text (never raw audio) to your HTTPS proxy.",
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = settings.allowCloudProcessing,
-                            onCheckedChange = onToggleCloudProcessing
-                        )
-                    }
-
-                    OutlinedTextField(
-                        value = proxyInput,
-                        onValueChange = { proxyInput = it },
-                        label = { Text("HTTPS Cleanup Proxy URL") },
-                        placeholder = { Text("https://your-server.example.com") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    Button(
-                        onClick = { onSaveProxyUrl(proxyInput) },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.align(Alignment.End)
-                    ) {
-                        Text("Save Proxy URL")
-                    }
-
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                    Text("Privacy", style = MaterialTheme.typography.titleMedium)
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
