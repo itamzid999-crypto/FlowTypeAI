@@ -147,6 +147,44 @@ class AiCleanupEngine {
         text = text.replace(Regex("\\s+"), " ").trim()
         if (text.isEmpty()) return ""
 
+        // Common English words the bn-BD recognizer forces into Bangla
+        // script (hello -> হাসলো). Mixed/Banglish only. Loanword forms that
+        // are not genuine Bangla words map anywhere; ambiguous ones
+        // (হাসলো = "laughed") map only as a whole greeting utterance.
+        if (language == LanguageMode.MIXED || language == LanguageMode.BANGLISH) {
+            val phrases = linkedMapOf(
+                "গুড মর্নিং" to "good morning",
+                "গুড নাইট" to "good night",
+                "হ্যাপি বার্থডে" to "happy birthday",
+                "আই লাভ ইউ" to "I love you",
+                "লাভ ইউ" to "love you",
+                "থ্যাংক ইউ" to "thank you",
+                "থ্যাঙ্ক ইউ" to "thank you"
+            )
+            for ((bn, en) in phrases) text = text.replace(bn, en)
+            val words = linkedMapOf(
+                "হ্যালো" to "hello", "হেলো" to "hello",
+                "ওকে" to "ok", "থ্যাংকস" to "thanks", "থ্যাঙ্কস" to "thanks",
+                "প্লিজ" to "please", "সরি" to "sorry", "ইয়েস" to "yes",
+                "বাই" to "bye", "ওয়েলকাম" to "welcome",
+                "hyalo" to "hello", "helo" to "hello", "oke" to "ok",
+                "plij" to "please", "sori" to "sorry"
+            )
+            for ((bn, en) in words) {
+                text = text.replace(
+                    Regex("(?<![\\p{L}\\p{M}])${Regex.escape(bn)}(?![\\p{L}\\p{M}])"), en
+                )
+            }
+            // Whole-utterance greetings only, to protect genuine Bangla.
+            val whole = text.trim(',', '.', '?', '!', '।').lowercase()
+            text = when (whole) {
+                "হাসলো", "haslo" -> "hello"
+                "হাই" -> "hi"
+                "নো" -> "no"
+                else -> text
+            }
+        }
+
         // No space before punctuation; space after; collapse doubles
         // (including mixed combos like "।." or "?,").
         text = text.replace(Regex("\\s+([,.?!।])"), "$1")
@@ -205,7 +243,12 @@ class AiCleanupEngine {
 
         val lastChar = text.last()
         val lastWordChar = text.trimEnd(',', '.', '?', '!', '।').lastOrNull()
-        val banglaEnding = lastWordChar != null && lastWordChar in '\u0980'..'\u09FF'
+        val banglaLetters = text.count { it in '\u0980'..'\u09FF' }
+        val latinLetters = text.count { it in 'a'..'z' || it in 'A'..'Z' }
+        // Mixed sentence ending in an English word still gets দাঁড়ি when
+        // the sentence is mainly Bangla.
+        val banglaEnding = (lastWordChar != null && lastWordChar in '\u0980'..'\u09FF') ||
+            (language == LanguageMode.MIXED && banglaLetters >= latinLetters && banglaLetters > 0)
         text = when {
             lastChar == '?' || lastChar == '!' -> text
             isQuestion -> text.trimEnd(',', '.', '।') + "?"

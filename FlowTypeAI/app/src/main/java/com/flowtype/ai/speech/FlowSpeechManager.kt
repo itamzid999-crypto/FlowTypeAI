@@ -62,7 +62,7 @@ class FlowSpeechManager(private val context: Context) {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, language.recognitionLocale)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, language.recognitionLocale)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 3000L)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L)
             putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, false)
@@ -87,7 +87,10 @@ class FlowSpeechManager(private val context: Context) {
                     arrayListOf(
                         "FlowType", "WhatsApp", "Messenger", "Facebook", "YouTube",
                         "Google", "video", "photo", "call", "message", "online",
-                        "download", "upload", "meeting", "class", "exam", "result"
+                        "download", "upload", "meeting", "class", "exam", "result",
+                        "hello", "hi", "ok", "okay", "thanks", "thank you",
+                        "please", "sorry", "yes", "no", "good morning",
+                        "good night", "love you", "happy birthday", "bye"
                     )
                 )
             }
@@ -190,9 +193,19 @@ class FlowSpeechManager(private val context: Context) {
                 LanguageMode.BANGLISH -> maxOf(bengali, latin * 0.9)
             }
             val confidence = confidences?.getOrNull(index)?.toDouble() ?: 0.5
+            // Common English words in Latin script are a strong signal in
+            // Mixed mode (e.g. "hello" must beat হাসলো).
+            val commonEnglish = setOf(
+                "hello", "hi", "ok", "okay", "thanks", "please", "sorry",
+                "yes", "no", "good", "morning", "night", "love", "happy",
+                "birthday", "bye", "welcome"
+            )
+            val englishWordBonus = if (activeLanguage == LanguageMode.MIXED &&
+                text.lowercase().split(Regex("[^a-z]+")).any { it in commonEnglish }
+            ) 0.6 else 0.0
             val lengthScore = min(1.0, text.length / 40.0) * 0.1
             // Earlier hypotheses are usually better; small rank penalty.
-            return scriptScore * 1.2 + confidence + lengthScore - index * 0.05
+            return scriptScore * 1.2 + confidence + lengthScore + englishWordBonus - index * 0.05
         }
         return candidates.withIndex().maxByOrNull { (i, text) -> score(i, text) }?.value
             ?: candidates[0]
