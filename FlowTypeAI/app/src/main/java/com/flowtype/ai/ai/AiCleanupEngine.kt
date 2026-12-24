@@ -138,9 +138,9 @@ class AiCleanupEngine {
 
         // Remove common English & Bengali filler words without changing meaning.
         val fillerPatterns = listOf(
-            Regex("\\b(um+|uh+|erm+|hmm+|like,|you know,)\\b", RegexOption.IGNORE_CASE),
+            Regex("\\b(um+|uh+|erm+)\\b,?", RegexOption.IGNORE_CASE),
             // whole words only, so words such as আহত or এর মানে survive
-            Regex("(?<![\\p{L}\\p{M}])(উম+|আহ+|এহ+|মানে,)(?![\\p{L}\\p{M}])")
+            Regex("(?<![\\p{L}\\p{M}])(উম+|এহ+)(?![\\p{L}\\p{M}])")
         )
         fillerPatterns.forEach { pattern ->
             text = text.replace(pattern, " ")
@@ -152,9 +152,24 @@ class AiCleanupEngine {
 
         if (text.isEmpty()) return ""
 
+        // Comma before conjunctions (Bangla / Banglish / English).
+        // English words are preserved as-is in MIXED mode — never converted
+        // to Bangla script and never translated.
         text = text.replace(
-            Regex("(?<=[\\p{L}\\p{M}]) (?=(তারপর|কিন্তু|তবে|but|kintu|tarpor) )"), ", "
+            Regex("(?<=[\\p{L}\\p{M}]) (?=(তারপর|কিন্তু|তবে|কারণ|যাতে|but|kintu|tarpor|karon) )"), ", "
         )
+        // Space after punctuation, collapse repeated punctuation.
+        text = text.replace(Regex("([,.?!।])(?=[\\p{L}])"), "$1 ")
+            .replace(Regex("([,.?!।])\\1+"), "$1")
+            .replace(Regex("\\s+"), " ").trim()
+        // Capitalize sentence starts for English/Banglish.
+        if (language == LanguageMode.ENGLISH || language == LanguageMode.BANGLISH ||
+            language == LanguageMode.MIXED
+        ) {
+            text = Regex("([.?!।]\\s+)([a-z])").replace(text) { m ->
+                m.groupValues[1] + m.groupValues[2].uppercase()
+            }
+        }
 
         if (language == LanguageMode.ENGLISH || language == LanguageMode.BANGLISH) {
             text = text.replaceFirstChar { ch ->
@@ -163,9 +178,24 @@ class AiCleanupEngine {
         }
 
         val lastChar = text.last()
-        val hasPunctuation = lastChar == '.' || lastChar == '!' || lastChar == '?' || lastChar == '।'
+        val hasPunctuation = lastChar == '.' || lastChar == '!' || lastChar == '?' || lastChar == '।' || lastChar == ','
         if (!hasPunctuation) {
-            text += if (lastChar in '\u0980'..'\u09FF') "।" else "."
+            val firstWord = text.substringBefore(' ').lowercase().trim(',', '।')
+            val banglaQuestion = firstWord in setOf(
+                "কেন", "কী", "কি", "কখন", "কোথায়", "কেমন", "কে", "কোন", "কত", "কীভাবে", "কিভাবে"
+            )
+            val englishQuestion = firstWord in setOf(
+                "why", "what", "when", "where", "how", "who", "which",
+                "is", "are", "do", "does", "can", "could", "will",
+                "keno", "ki", "kokhon", "kothay", "kemon", "ke", "kon", "koto", "kivabe"
+            )
+            text += when {
+                banglaQuestion || englishQuestion -> "?"
+                lastChar in '\u0980'..'\u09FF' -> "।"
+                else -> "."
+            }
+        } else if (lastChar == ',') {
+            text = text.dropLast(1) + if (text.dropLast(1).lastOrNull() in '\u0980'..'\u09FF') "।" else "."
         }
 
         return text

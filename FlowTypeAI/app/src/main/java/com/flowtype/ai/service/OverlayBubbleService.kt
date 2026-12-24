@@ -12,15 +12,11 @@ import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
 import android.view.Gravity
-import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.core.app.NotificationCompat
@@ -44,8 +40,7 @@ import com.flowtype.ai.data.model.TranscriptRecord
 import com.flowtype.ai.speech.FlowSpeechManager
 import com.flowtype.ai.speech.RecognitionPhase
 import com.flowtype.ai.ui.MainActivity
-import com.flowtype.ai.ui.components.FloatingBubbleWidget
-import com.flowtype.ai.ui.components.FloatingVoicePopup
+import com.flowtype.ai.ui.components.FlowPillBar
 import com.flowtype.ai.ui.theme.FlowTypeTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -60,7 +55,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.util.UUID
-import kotlin.math.abs
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 
 class OverlayBubbleService : Service(), LifecycleOwner, ViewModelStoreOwner, SavedStateRegistryOwner {
 
@@ -77,15 +73,16 @@ class OverlayBubbleService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
     private lateinit var speechManager: FlowSpeechManager
     private val app by lazy { application as FlowTypeApp }
 
-    private var bubbleView: ComposeView? = null
-    private var bubbleParams: WindowManager.LayoutParams? = null
-    private var popupView: ComposeView? = null
+    private var pillView: ComposeView? = null
+    private var pillParams: WindowManager.LayoutParams? = null
+    private var imeWatchJob: Job? = null
+    private var accessibilityHintShown = false
 
     private var collectJob: Job? = null
     private var confirmJob: Job? = null
     private var inForeground = false
 
-    private val _isPopupVisible = MutableStateFlow(false)
+    private val _isExpanded = MutableStateFlow(false)
     private val _aiProcessing = MutableStateFlow(false)
     private val _processedText = MutableStateFlow("")
     private val _statusNote = MutableStateFlow<String?>(null)
@@ -111,7 +108,7 @@ class OverlayBubbleService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
         }
 
         if (Settings.canDrawOverlays(this)) {
-            showBubble()
+            showPill()
         } else {
             Toast.makeText(
                 this,
@@ -130,7 +127,7 @@ class OverlayBubbleService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
                 return START_NOT_STICKY
             }
             ACTION_OPEN_POPUP -> {
-                openPopup()
+                expandAndListen()
             }
         }
         return START_NOT_STICKY
@@ -140,8 +137,7 @@ class OverlayBubbleService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
 
     override fun onDestroy() {
         _isRunning.value = false
-        removePopup()
-        removeBubble()
+        removePill()
         speechManager.destroy()
         serviceScope.cancel()
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
@@ -201,124 +197,27 @@ class OverlayBubbleService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
             .build()
     }
 
-    @SuppressLint("ClickableViewAccessibility")
-    private fun showBubble() {
-        if (bubbleView != null) return
-
-        val metrics = resources.displayMetrics
-        val bubblePx = (64 * metrics.density).toInt()
-        val settings = app.preferencesRepository.settings.value
-        val startX = if (settings.bubbleX >= 0) settings.bubbleX else metrics.widthPixels - bubblePx - (16 * metrics.density).toInt()
-        val startY = settings.bubbleY.coerceIn(120, metrics.heightPixels - bubblePx - 160)
-
+    /**
+     * Single fixed pill overlay, bottom-center (Wispr-Flow-inspired).
+     * Not draggable. Window bounds exactly match the pill/bar so the whole
+     * surface receives touches — no dead transparent areas. The bar lifts
+     * above the keyboard automatically when the IME is visible.
+     */
+    private fun showPill() {
+        if (pillView != null) return
+        val density = resources.displayMetrics.density
         val params = WindowManager.LayoutParams(
-            bubblePx,
-            bubblePx,
+            (220 * density).toInt(),
+            (48 * density).toInt(),
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            // NOT_FOCUSABLE: the target text field keeps focus for direct insertion.
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = startX
-            y = startY
-        }
-
-        val view = ComposeView(this).apply {
-            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
-            attachOwners(this)
-            setContent {
-                val currentSettings by app.preferencesRepository.settings.collectAsState()
-                val speechState by speechManager.state.collectAsState()
-                val popupOpen by _isPopupVisible.collectAsState()
-                FlowTypeTheme(darkTheme = currentSettings.themeMode == ThemeMode.DARK) {
-                    FloatingBubbleWidget(
-                        isRecording = speechState.phase == RecognitionPhase.LISTENING,
-                        isExpanded = popupOpen,
-                        languageLabel = currentSettings.selectedLanguage.displayLabel
-                    )
-                }
-            }
-        }
-
-        var initialX = 0
-        var initialY = 0
-        var touchStartX = 0f
-        var touchStartY = 0f
-        var moved = false
-
-        view.setOnTouchListener { _, event ->
-            when (event.action) {
-                MotionEvent.ACTION_DOWN -> {
-                    initialX = params.x
-                    initialY = params.y
-                    touchStartX = event.rawX
-                    touchStartY = event.rawY
-                    moved = false
-                    true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = (event.rawX - touchStartX).toInt()
-                    val dy = (event.rawY - touchStartY).toInt()
-                    if (abs(dx) > 10 || abs(dy) > 10) {
-                        moved = true
-                    }
-                    params.x = (initialX + dx).coerceIn(0, metrics.widthPixels - bubblePx)
-                    params.y = (initialY + dy).coerceIn(80, metrics.heightPixels - bubblePx - 100)
-                    windowManager.updateViewLayout(view, params)
-                    true
-                }
-                MotionEvent.ACTION_UP -> {
-                    if (!moved) {
-                        if (_isPopupVisible.value) closePopup() else openPopup()
-                    } else {
-                        // Gently snap to nearest horizontal screen edge and remember position.
-                        val midpoint = (metrics.widthPixels - bubblePx) / 2
-                        val margin = (12 * metrics.density).toInt()
-                        params.x = if (params.x < midpoint) margin else metrics.widthPixels - bubblePx - margin
-                        windowManager.updateViewLayout(view, params)
-                        app.preferencesRepository.updateBubblePosition(params.x, params.y)
-                    }
-                    true
-                }
-                else -> false
-            }
-        }
-
-        bubbleParams = params
-        bubbleView = view
-        windowManager.addView(view, params)
-    }
-
-    private fun removeBubble() {
-        bubbleView?.let {
-            try {
-                windowManager.removeView(it)
-            } catch (_: Exception) {
-                // Already detached
-            }
-        }
-        bubbleView = null
-        bubbleParams = null
-    }
-
-    private fun openPopup() {
-        if (popupView != null) return
-        _isPopupVisible.value = true
-        _processedText.value = ""
-        _statusNote.value = null
-
-        val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
-            PixelFormat.TRANSLUCENT
-        ).apply {
             gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            y = (28 * resources.displayMetrics.density).toInt()
+            x = 0
+            y = (24 * density).toInt()
         }
 
         val view = ComposeView(this).apply {
@@ -327,91 +226,145 @@ class OverlayBubbleService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
             setContent {
                 val settings by app.preferencesRepository.settings.collectAsState()
                 val speechState by speechManager.state.collectAsState()
+                val expanded by _isExpanded.collectAsState()
                 val isProcessing by _aiProcessing.collectAsState()
-                val processed by _processedText.collectAsState()
-                val note by _statusNote.collectAsState()
-                var activeMode by remember(settings.cleanupMode) { mutableStateOf(settings.cleanupMode) }
-
-                val liveRaw = speechState.partialText.ifBlank { speechState.finalText }
-
                 FlowTypeTheme(darkTheme = settings.themeMode == ThemeMode.DARK) {
-                    FloatingVoicePopup(
-                        selectedLanguage = settings.selectedLanguage,
-                        cleanupMode = activeMode,
-                        aiCleanupEnabled = settings.aiCleanupEnabled,
+                    FlowPillBar(
+                        expanded = expanded,
                         recognitionPhase = speechState.phase,
                         isAiProcessing = isProcessing,
                         waveformBars = speechState.waveformBars,
-                        rawText = liveRaw,
-                        displayText = if (activeMode == CleanupMode.IMPROVED && processed.isNotBlank()) processed else liveRaw,
-                        errorMessage = speechState.errorMessage,
-                        statusNote = note,
-                        onSelectLanguage = { lang: LanguageMode ->
-                            app.preferencesRepository.updateLanguage(lang)
-                            speechManager.updateLanguageDuringSession(lang)
-                            _processedText.value = ""
-                        },
-                        onSelectCleanupMode = { mode: CleanupMode ->
-                            activeMode = mode
-                            app.preferencesRepository.updateCleanupMode(mode)
-                            if (mode == CleanupMode.IMPROVED && liveRaw.isNotBlank()) {
-                                runCleanup(liveRaw, settings.selectedLanguage, mode)
-                            }
-                        },
-                        onToggleMic = {
-                            if (speechState.phase == RecognitionPhase.LISTENING) {
-                                speechManager.stopListening()
-                                startAsForeground(isRecording = false)
-                            } else {
-                                _processedText.value = ""
-                                _statusNote.value = null
-                                startAsForeground(isRecording = true)
-                                speechManager.startListening(settings.selectedLanguage)
-                            }
-                        },
-                        onCancel = {
-                            speechManager.cancel()
-                            startAsForeground(isRecording = false)
-                            closePopup()
-                        },
-                        onConfirm = {
-                            handleConfirm(liveRaw, processed, settings.selectedLanguage, activeMode)
-                        }
+                        languageLabel = settings.selectedLanguage.displayLabel,
+                        hasText = speechState.finalText.isNotBlank() ||
+                            speechState.partialText.isNotBlank(),
+                        onCancel = { cancelAndCollapse() },
+                        onConfirm = { handleConfirm() },
+                        onPillTap = { expandAndListen() }
                     )
                 }
             }
         }
 
-        popupView = view
+        pillParams = params
+        pillView = view
         windowManager.addView(view, params)
+        watchKeyboardHeight()
+    }
 
-        // Start listening immediately when opened via bubble tap.
+    /** Keep the fixed pill just above the keyboard when it is open. */
+    private fun watchKeyboardHeight() {
+        imeWatchJob?.cancel()
+        imeWatchJob = serviceScope.launch {
+            val baseOffset = (24 * resources.displayMetrics.density).toInt()
+            var lastY = -1
+            while (isActive) {
+                val imeHeight = FlowTypeAccessibilityService.imeHeightPx()
+                val targetY = if (imeHeight > 0) imeHeight + (12 * resources.displayMetrics.density).toInt() else baseOffset
+                val view = pillView
+                val params = pillParams
+                if (view != null && params != null && targetY != lastY) {
+                    lastY = targetY
+                    params.y = targetY
+                    try {
+                        windowManager.updateViewLayout(view, params)
+                    } catch (_: Exception) {
+                        // View detached; next loop will see pillView == null.
+                    }
+                }
+                delay(400)
+            }
+        }
+    }
+
+    private fun resizePill(expanded: Boolean) {
+        val view = pillView ?: return
+        val params = pillParams ?: return
+        val density = resources.displayMetrics.density
+        params.width = ((if (expanded) 320 else 220) * density).toInt()
+        params.height = ((if (expanded) 56 else 48) * density).toInt()
+        try {
+            windowManager.updateViewLayout(view, params)
+        } catch (_: Exception) {
+            // Already detached
+        }
+    }
+
+    private fun removePill() {
+        imeWatchJob?.cancel()
+        pillView?.let {
+            try {
+                windowManager.removeView(it)
+            } catch (_: Exception) {
+                // Already detached
+            }
+        }
+        pillView = null
+        pillParams = null
+    }
+
+    /** Tap anywhere on the idle pill: expand to the bar and listen at once. */
+    private fun expandAndListen() {
+        if (pillView == null) showPill()
+        _processedText.value = ""
+        _statusNote.value = null
+        _isExpanded.value = true
+        resizePill(expanded = true)
         startAsForeground(isRecording = true)
         speechManager.startListening(app.preferencesRepository.settings.value.selectedLanguage)
+        startCollecting()
+    }
 
+    private fun collapse() {
+        _isExpanded.value = false
+        resizePill(expanded = false)
+        collectJob?.cancel()
+        _aiProcessing.value = false
+        startAsForeground(isRecording = false)
+    }
+
+    private fun cancelAndCollapse() {
+        confirmJob?.cancel()
+        speechManager.cancel()
+        collapse()
+    }
+
+    private fun startCollecting() {
+        collectJob?.cancel()
         collectJob = serviceScope.launch {
+            var lastError: String? = null
             speechManager.state.collect { st ->
-                val current = app.preferencesRepository.settings.value
-                if (st.phase == RecognitionPhase.IDLE && st.finalText.isNotBlank() && _processedText.value.isBlank()) {
+                // Recognizer auto-stopped with text: keep the bar open,
+                // cleanup runs, ✓ stays ready. Never auto-close.
+                if (st.phase == RecognitionPhase.IDLE && st.finalText.isNotBlank() &&
+                    _processedText.value.isBlank() && _isExpanded.value
+                ) {
                     startAsForeground(isRecording = false)
-                    if (current.aiCleanupEnabled && current.cleanupMode == CleanupMode.IMPROVED) {
-                        runCleanup(st.finalText, current.selectedLanguage, current.cleanupMode)
-                    }
+                    runCleanup(st.finalText)
+                }
+                if (st.phase == RecognitionPhase.ERROR && st.errorMessage != null &&
+                    st.errorMessage != lastError && _isExpanded.value
+                ) {
+                    lastError = st.errorMessage
+                    Toast.makeText(
+                        this@OverlayBubbleService,
+                        "শোনা যায়নি, আবার বলুন।",
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
             }
         }
     }
 
-    private fun runCleanup(raw: String, language: LanguageMode, mode: CleanupMode) {
+    /** Punctuation cleanup ALWAYS runs on confirm, whatever the settings say. */
+    private fun runCleanup(raw: String) {
         val current = app.preferencesRepository.settings.value
         serviceScope.launch {
             _aiProcessing.value = true
-            _statusNote.value = null
             val result = app.aiCleanupEngine.process(
                 rawText = raw,
-                language = language,
-                mode = mode,
-                aiCleanupEnabled = current.aiCleanupEnabled,
+                language = current.selectedLanguage,
+                mode = CleanupMode.IMPROVED,
+                aiCleanupEnabled = true,
                 allowCloudProcessing = current.allowCloudProcessing,
                 proxyBaseUrl = current.proxyBaseUrl
             )
@@ -421,83 +374,96 @@ class OverlayBubbleService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
         }
     }
 
-    private fun handleConfirm(
-        raw: String,
-        processed: String,
-        language: LanguageMode,
-        mode: CleanupMode
-    ) {
+    private fun handleConfirm() {
         if (confirmJob?.isActive == true) return
         confirmJob = serviceScope.launch {
-            // Wait for the last words, then punctuate before inserting.
-            if (speechManager.state.value.phase == RecognitionPhase.LISTENING) speechManager.stopListening()
+            if (speechManager.state.value.phase == RecognitionPhase.LISTENING) {
+                speechManager.stopListening()
+            }
             val done = withTimeoutOrNull(6_000) {
                 speechManager.state.first {
                     it.phase == RecognitionPhase.IDLE || it.phase == RecognitionPhase.ERROR
                 }
             } ?: speechManager.state.value
-            val spoken = done.finalText.ifBlank { done.partialText }.ifBlank { raw }
+            val spoken = done.finalText.ifBlank { done.partialText }
             if (spoken.isBlank()) {
-                _statusNote.value = "No speech captured. Tap the mic and try again."
+                Toast.makeText(
+                    this@OverlayBubbleService,
+                    "কিছু শোনা যায়নি, আবার বলুন।",
+                    Toast.LENGTH_SHORT
+                ).show()
+                // Stay expanded so he can speak again right away.
+                startAsForeground(isRecording = true)
+                speechManager.startListening(
+                    app.preferencesRepository.settings.value.selectedLanguage
+                )
                 return@launch
             }
             val current = app.preferencesRepository.settings.value
-            val finalOutput = if (mode != CleanupMode.IMPROVED) spoken
-                else _processedText.value.ifBlank {
-                    app.aiCleanupEngine.process(
-                        spoken, language, mode, current.aiCleanupEnabled,
-                        current.allowCloudProcessing, current.proxyBaseUrl
-                    ).text
-                }
-            insertAndClose(spoken, finalOutput, language, mode)
+            _aiProcessing.value = true
+            val finalOutput = _processedText.value.ifBlank {
+                app.aiCleanupEngine.process(
+                    spoken, current.selectedLanguage, CleanupMode.IMPROVED, true,
+                    current.allowCloudProcessing, current.proxyBaseUrl
+                ).text
+            }
+            _aiProcessing.value = false
+            insertAndCollapse(spoken, finalOutput, current.selectedLanguage)
         }
     }
 
-    private fun insertAndClose(raw: String, finalOutput: String, language: LanguageMode, mode: CleanupMode) {
-        startAsForeground(isRecording = false)
+    private fun insertAndCollapse(raw: String, finalOutput: String, language: LanguageMode) {
+        // Accessibility off = direct insertion impossible. Say so in Bangla,
+        // open the settings page once, keep text on clipboard as fallback.
+        if (!FlowTypeAccessibilityService.isConnected.value) {
+            FlowTypeAccessibilityService.copyToClipboard(this, finalOutput)
+            Toast.makeText(
+                this,
+                "সরাসরি লেখা বসাতে Accessibility-তে FlowType AI চালু করুন। লেখা কপি করা হয়েছে।",
+                Toast.LENGTH_LONG
+            ).show()
+            if (!accessibilityHintShown) {
+                accessibilityHintShown = true
+                try {
+                    startActivity(
+                        Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                } catch (_: Exception) {
+                    // Settings unavailable; toast already explained.
+                }
+            }
+            recordHistory(raw, finalOutput, language, inserted = false)
+            speechManager.cancel()
+            collapse()
+            return
+        }
 
         val insertResult = FlowTypeAccessibilityService.insertIntoFocusedField(this, finalOutput)
         val wasInserted = insertResult is InsertResult.Success
         val feedback = when (insertResult) {
-            is InsertResult.Success -> "Inserted via ${insertResult.method}."
+            is InsertResult.Success -> "লেখা বসে গেছে ✓"
             is InsertResult.FallbackCopied -> insertResult.reason
             is InsertResult.Error -> insertResult.message
         }
+        recordHistory(raw, finalOutput, language, inserted = wasInserted)
+        Toast.makeText(this, feedback, Toast.LENGTH_SHORT).show()
+        speechManager.cancel()
+        collapse()
+    }
 
+    private fun recordHistory(raw: String, finalOutput: String, language: LanguageMode, inserted: Boolean) {
         app.preferencesRepository.addHistoryRecord(
             TranscriptRecord(
                 id = UUID.randomUUID().toString(),
                 rawText = raw,
                 finalText = finalOutput,
                 language = language,
-                cleanupMode = mode,
-                inserted = wasInserted,
+                cleanupMode = CleanupMode.IMPROVED,
+                inserted = inserted,
                 createdAtMillis = System.currentTimeMillis()
             )
         )
-
-        Toast.makeText(this, feedback, Toast.LENGTH_SHORT).show()
-        closePopup()
-    }
-
-    private fun closePopup() {
-        _isPopupVisible.value = false
-        collectJob?.cancel()
-        confirmJob?.cancel()
-        _aiProcessing.value = false
-        speechManager.cancel()
-        removePopup()
-    }
-
-    private fun removePopup() {
-        popupView?.let {
-            try {
-                windowManager.removeView(it)
-            } catch (_: Exception) {
-                // Already detached
-            }
-        }
-        popupView = null
     }
 
     private fun attachOwners(view: View) {

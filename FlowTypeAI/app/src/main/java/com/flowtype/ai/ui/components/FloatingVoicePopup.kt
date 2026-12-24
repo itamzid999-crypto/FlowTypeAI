@@ -271,3 +271,93 @@ fun FloatingVoicePopup(
         }
     }
 }
+
+/**
+ * Wispr-Flow-inspired compact pill overlay (original design, no copied assets).
+ * Idle: small pill with mic + tiny language label. Expanded: one slim bar with
+ * ✕ on the left, live waveform in the middle, ✓ on the right. The whole
+ * surface is the touch target; ✕/✓ get full 48dp+ targets.
+ */
+@Composable
+fun FlowPillBar(
+    expanded: Boolean,
+    recognitionPhase: RecognitionPhase,
+    isAiProcessing: Boolean,
+    waveformBars: List<Float>,
+    languageLabel: String,
+    hasText: Boolean,
+    onCancel: () -> Unit,
+    onConfirm: () -> Unit,
+    onPillTap: () -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    val isListening = recognitionPhase == RecognitionPhase.LISTENING
+    val shape = RoundedCornerShape(50)
+    Surface(
+        modifier = modifier
+            .width(if (expanded) 320.dp else 220.dp)
+            .height(if (expanded) 56.dp else 48.dp)
+            .clip(shape),
+        shape = shape,
+        color = Color(0xF20B1220),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+        shadowElevation = 12.dp
+    ) {
+        if (!expanded) {
+            Row(
+                modifier = Modifier.fillMaxWidth().height(48.dp).clickable(onClick = onPillTap).padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Mic,
+                    contentDescription = "ভয়েস টাইপিং শুরু করুন",
+                    tint = Color.White,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                // Tiny static wave dots
+                Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+                    listOf(6, 12, 8, 14, 7).forEach { h ->
+                        Box(
+                            Modifier.width(3.dp).height(h.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(Color(0xFF38BDF8))
+                        )
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                Text(languageLabel, color = Color.White.copy(alpha = 0.85f), fontSize = 11.sp, maxLines = 1)
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // ✕ cancel — full-height 48dp target
+                Box(
+                    modifier = Modifier.size(48.dp).clip(CircleShape).clickable(onClick = onCancel),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.Close, contentDescription = "বাতিল", tint = Color.White, modifier = Modifier.size(22.dp))
+                }
+                Box(modifier = Modifier.weight(1f).height(40.dp), contentAlignment = Alignment.Center) {
+                    LiveWaveformView(bars = waveformBars, isActive = isListening || isAiProcessing)
+                }
+                // ✓ confirm / insert directly — full-height 48dp target
+                Box(
+                    modifier = Modifier.size(48.dp).clip(CircleShape)
+                        .background(if (hasText || isListening) Color(0xFF22C55E) else Color.White.copy(alpha = 0.18f))
+                        .clickable(onClick = onConfirm),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isAiProcessing || recognitionPhase == RecognitionPhase.PROCESSING) {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = Color.White)
+                    } else {
+                        Icon(Icons.Rounded.Check, contentDescription = "লেখা বসান", tint = Color.White, modifier = Modifier.size(24.dp))
+                    }
+                }
+            }
+        }
+    }
+}

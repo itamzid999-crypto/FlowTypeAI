@@ -63,10 +63,33 @@ class FlowSpeechManager(private val context: Context) {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, language.recognitionLocale)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1600L)
-            if (language == LanguageMode.MIXED) {
-                putExtra("android.speech.extra.EXTRA_ADDITIONAL_LANGUAGES", arrayOf("en-US", "bn-BD"))
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 3000L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L)
+            putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, false)
+            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false)
+            if (language == LanguageMode.MIXED || language == LanguageMode.BANGLISH) {
+                // NOTE: there is no EXTRA_ADDITIONAL_LANGUAGES in Android.
+                // Correct mechanism (Google Speech Services): language
+                // detection + language switch with an allowed-language list,
+                // so English words in mixed speech stay English.
+                putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true)
+                putExtra(
+                    RecognizerIntent.EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES,
+                    arrayOf("bn-BD", "en-US")
+                )
+                putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_SWITCH, true)
+                putExtra(
+                    RecognizerIntent.EXTRA_LANGUAGE_SWITCH_ALLOWED_LANGUAGES,
+                    arrayOf("bn-BD", "en-US")
+                )
+                putExtra(
+                    RecognizerIntent.EXTRA_BIASING_STRINGS,
+                    arrayListOf(
+                        "FlowType", "WhatsApp", "Messenger", "Facebook", "YouTube",
+                        "Google", "video", "photo", "call", "message", "online",
+                        "download", "upload", "meeting", "class", "exam", "result"
+                    )
+                )
             }
         }
 
@@ -143,6 +166,38 @@ class FlowSpeechManager(private val context: Context) {
         }
     }
 
+    /**
+     * Choose the hypothesis that best matches the selected language's script,
+     * weighted by recognizer confidence — not blindly the first result,
+     * which was producing garbled wrong-language text.
+     */
+    private fun pickBestHypothesis(matches: List<String>?, confidences: FloatArray?): String {
+        val candidates = matches.orEmpty().map { it.trim() }.filter { it.isNotBlank() }
+        if (candidates.isEmpty()) return ""
+        if (candidates.size == 1) return candidates[0]
+        fun score(index: Int, text: String): Double {
+            val letters = text.filter { it.isLetter() }
+            if (letters.isEmpty()) return -1.0
+            val bengali = letters.count { it in '\u0980'..'\u09FF' }.toDouble() / letters.length
+            val latin = letters.count { it in 'a'..'z' || it in 'A'..'Z' }.toDouble() / letters.length
+            val scriptScore = when (activeLanguage) {
+                LanguageMode.BANGLA -> bengali
+                LanguageMode.ENGLISH -> latin
+                // Mixed speech: reward both scripts being present.
+                LanguageMode.MIXED -> if (bengali > 0.15 && latin > 0.15) 1.0
+                    else maxOf(bengali, latin) * 0.8
+                // Banglish raw recognition is Bengali script, transliterated later.
+                LanguageMode.BANGLISH -> maxOf(bengali, latin * 0.9)
+            }
+            val confidence = confidences?.getOrNull(index)?.toDouble() ?: 0.5
+            val lengthScore = min(1.0, text.length / 40.0) * 0.1
+            // Earlier hypotheses are usually better; small rank penalty.
+            return scriptScore * 1.2 + confidence + lengthScore - index * 0.05
+        }
+        return candidates.withIndex().maxByOrNull { (i, text) -> score(i, text) }?.value
+            ?: candidates[0]
+    }
+
     private fun createListener() = object : RecognitionListener {
         override fun onReadyForSpeech(params: Bundle?) {
             _state.value = _state.value.copy(
@@ -189,6 +244,23 @@ class FlowSpeechManager(private val context: Context) {
                 return
             }
 
+            // Auto-stop with words already heard: keep them as final text so
+            // the bar stays open with ✓ ready instead of losing the speech.
+            val heard = _state.value.partialText.ifBlank { _state.value.finalText }
+            if (heard.isNotBlank() &&
+                (error == SpeechRecognizer.ERROR_NO_MATCH ||
+                    error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+            ) {
+                _state.value = _state.value.copy(
+                    phase = RecognitionPhase.IDLE,
+                    partialText = "",
+                    finalText = heard,
+                    errorMessage = null,
+                    waveformBars = List(24) { 0.12f }
+                )
+                return
+            }
+
             _state.value = _state.value.copy(
                 phase = RecognitionPhase.ERROR,
                 errorMessage = message,
@@ -198,12 +270,13 @@ class FlowSpeechManager(private val context: Context) {
 
         override fun onResults(results: Bundle?) {
             val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-            val best = matches?.firstOrNull().orEmpty().trim()
+            val confidences = results?.getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES)
+            val best = pickBestHypothesis(matches, confidences)
             val formatted = formatForActiveLanguage(best)
             _state.value = _state.value.copy(
                 phase = RecognitionPhase.IDLE,
                 partialText = "",
-                finalText = if (formatted.isNotBlank()) formatted else _state.value.finalText,
+                finalText = formatted.ifBlank { _state.value.partialText }.ifBlank { _state.value.finalText },
                 errorMessage = null,
                 waveformBars = List(24) { 0.12f }
             )
