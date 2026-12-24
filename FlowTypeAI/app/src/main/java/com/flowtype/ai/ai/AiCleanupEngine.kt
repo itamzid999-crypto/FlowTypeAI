@@ -108,7 +108,7 @@ class AiCleanupEngine {
                         val json = JSONObject(body)
                         val cleaned = json.optString("cleanedText").trim()
                         if (cleaned.isNotEmpty()) {
-                            return@withContext CleanupResult(text = cleaned, usedCloudAi = true)
+                            return@withContext CleanupResult(text = localCleanup(cleaned, language), usedCloudAi = true)
                         }
                         lastError = "Proxy returned an empty response."
                     } else {
@@ -133,71 +133,90 @@ class AiCleanupEngine {
         )
     }
 
-    private fun localCleanup(input: String, language: LanguageMode): String {
+    /**
+     * Deterministic punctuation cleanup. Never rewrites or translates words:
+     * English words stay English in MIXED mode, Bangla stays Bangla.
+     * Only filler removal, spacing, commas, sentence-final দাঁড়ি/period/? .
+     */
+    internal fun localCleanup(input: String, language: LanguageMode): String {
         var text = input.replace(Regex("\\s+"), " ").trim()
 
-        // Remove common English & Bengali filler words without changing meaning.
-        val fillerPatterns = listOf(
-            Regex("\\b(um+|uh+|erm+)\\b,?", RegexOption.IGNORE_CASE),
-            // whole words only, so words such as আহত or এর মানে survive
-            Regex("(?<![\\p{L}\\p{M}])(উম+|এহ+)(?![\\p{L}\\p{M}])")
-        )
-        fillerPatterns.forEach { pattern ->
-            text = text.replace(pattern, " ")
-        }
-
-        text = text.replace(Regex("\\s+"), " ")
-            .replace(Regex("\\s+([,.?!।])"), "$1")
-            .trim()
-
+        // Filler words, whole-word only (আহত / এর মানে survive).
+        text = text.replace(Regex("\\b(um+|uh+|erm+)\\b,?", RegexOption.IGNORE_CASE), " ")
+        text = text.replace(Regex("(?<![\\p{L}\\p{M}])(উম+|এহ+)(?![\\p{L}\\p{M}])"), " ")
+        text = text.replace(Regex("\\s+"), " ").trim()
         if (text.isEmpty()) return ""
 
-        // Comma before conjunctions (Bangla / Banglish / English).
-        // English words are preserved as-is in MIXED mode — never converted
-        // to Bangla script and never translated.
-        text = text.replace(
-            Regex("(?<=[\\p{L}\\p{M}]) (?=(তারপর|কিন্তু|তবে|কারণ|যাতে|but|kintu|tarpor|karon) )"), ", "
-        )
-        // Space after punctuation, collapse repeated punctuation.
+        // No space before punctuation; space after; collapse doubles
+        // (including mixed combos like "।." or "?,").
+        text = text.replace(Regex("\\s+([,.?!।])"), "$1")
+        text = text.replace(Regex("([,.?!।])[,.?!।]+"), "$1")
         text = text.replace(Regex("([,.?!।])(?=[\\p{L}])"), "$1 ")
-            .replace(Regex("([,.?!।])\\1+"), "$1")
-            .replace(Regex("\\s+"), " ").trim()
-        // Capitalize sentence starts for English/Banglish.
-        if (language == LanguageMode.ENGLISH || language == LanguageMode.BANGLISH ||
-            language == LanguageMode.MIXED
-        ) {
+        text = text.replace(Regex("\\s+"), " ").trim()
+
+        // Commas before conjunctions. Bangla/Banglish always; English
+        // and/but/so/because only when a real clause precedes (>=3 words),
+        // so "fish and chips" stays comma-free.
+        val banglaConj = listOf(
+            "কিন্তু", "তবে", "তারপর", "কারণ", "যাতে", "নাহলে", "অথবা",
+            "kintu", "tobe", "tarpor", "karon", "nahole", "othoba"
+        )
+        for (conj in banglaConj) {
+            text = text.replace(
+                Regex("(?<=[\\p{L}\\p{M}]) (?=${Regex.escape(conj)}(?=\\s|$))"), ", "
+            )
+        }
+        val englishConj = Regex("\\s+(and|but|so|because)\\s+", RegexOption.IGNORE_CASE)
+        text = englishConj.replace(text) { m ->
+            val before = text.substring(0, m.range.first)
+            val wordsBefore = before.split(' ').count { it.isNotBlank() }
+            val alreadyPunct = before.trimEnd().lastOrNull() in listOf(',', '.', '?', '!', '।')
+            if (wordsBefore >= 3 && !alreadyPunct) ", ${m.groupValues[1]} " else m.value
+        }
+        text = text.replace(Regex("\\s+"), " ")
+            .replace(Regex("\\s+([,.?!।])"), "$1").trim()
+        if (text.isEmpty()) return ""
+
+        // Capitalize Latin sentence starts (English/Banglish/Mixed).
+        if (language != LanguageMode.BANGLA) {
             text = Regex("([.?!।]\\s+)([a-z])").replace(text) { m ->
                 m.groupValues[1] + m.groupValues[2].uppercase()
             }
-        }
-
-        if (language == LanguageMode.ENGLISH || language == LanguageMode.BANGLISH) {
             text = text.replaceFirstChar { ch ->
-                if (ch.isLowerCase()) ch.titlecase() else ch.toString()
+                if (ch in 'a'..'z') ch.uppercaseChar() else ch
             }
         }
+
+        // Sentence-final punctuation.
+        val words = text.split(' ').map { it.trim(',', '.', '?', '!', '।').lowercase() }
+        val banglaQ = setOf("কেন", "কী", "কখন", "কোথায়", "কেমন", "কে", "কোন", "কত", "কীভাবে", "কিভাবে", "কার", "কাকে")
+        val latinQ = setOf(
+            "why", "what", "when", "where", "how", "who", "which",
+            "keno", "kokhon", "kothay", "kemon", "kivabe", "kar", "kake"
+        )
+        val auxStart = setOf("is", "are", "do", "does", "can", "could", "will", "did", "was", "were")
+        val isQuestion =
+            words.any { it in banglaQ || it in latinQ } ||
+            words.firstOrNull() in auxStart ||
+            // Bangla yes/no: কি anywhere ("তুমি কি আসবে"), Banglish "ki" too,
+            // but not sentence-initial কি as in "কি সুন্দর" (exclamation-ish).
+            words.drop(1).any { it == "কি" || it == "ki" } ||
+            words.lastOrNull() == "কি" || words.lastOrNull() == "ki"
 
         val lastChar = text.last()
-        val hasPunctuation = lastChar == '.' || lastChar == '!' || lastChar == '?' || lastChar == '।' || lastChar == ','
-        if (!hasPunctuation) {
-            val firstWord = text.substringBefore(' ').lowercase().trim(',', '।')
-            val banglaQuestion = firstWord in setOf(
-                "কেন", "কী", "কি", "কখন", "কোথায়", "কেমন", "কে", "কোন", "কত", "কীভাবে", "কিভাবে"
-            )
-            val englishQuestion = firstWord in setOf(
-                "why", "what", "when", "where", "how", "who", "which",
-                "is", "are", "do", "does", "can", "could", "will",
-                "keno", "ki", "kokhon", "kothay", "kemon", "ke", "kon", "koto", "kivabe"
-            )
-            text += when {
-                banglaQuestion || englishQuestion -> "?"
-                lastChar in '\u0980'..'\u09FF' -> "।"
-                else -> "."
-            }
-        } else if (lastChar == ',') {
-            text = text.dropLast(1) + if (text.dropLast(1).lastOrNull() in '\u0980'..'\u09FF') "।" else "."
+        val lastWordChar = text.trimEnd(',', '.', '?', '!', '।').lastOrNull()
+        val banglaEnding = lastWordChar != null && lastWordChar in '\u0980'..'\u09FF'
+        text = when {
+            lastChar == '?' || lastChar == '!' -> text
+            isQuestion -> text.trimEnd(',', '.', '।') + "?"
+            lastChar == '।' -> text
+            lastChar == '.' && banglaEnding && language != LanguageMode.ENGLISH ->
+                text.dropLast(1) + "।"
+            lastChar == '.' -> text
+            lastChar == ',' -> text.dropLast(1) + if (banglaEnding) "।" else "."
+            banglaEnding -> text + "।"
+            else -> text + "."
         }
-
         return text
     }
 }
