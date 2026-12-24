@@ -139,7 +139,8 @@ class AiCleanupEngine {
         // Remove common English & Bengali filler words without changing meaning.
         val fillerPatterns = listOf(
             Regex("\\b(um+|uh+|erm+|hmm+|like,|you know,)\\b", RegexOption.IGNORE_CASE),
-            Regex("(উম+|আহ+|এহ+| মানে,?)")
+            // whole words only, so words such as আহত or এর মানে survive
+            Regex("(?<![\\p{L}\\p{M}])(উম+|আহ+|এহ+|মানে,)(?![\\p{L}\\p{M}])")
         )
         fillerPatterns.forEach { pattern ->
             text = text.replace(pattern, " ")
@@ -151,6 +152,10 @@ class AiCleanupEngine {
 
         if (text.isEmpty()) return ""
 
+        text = text.replace(
+            Regex("(?<=[\\p{L}\\p{M}]) (?=(তারপর|কিন্তু|তবে|but|kintu|tarpor) )"), ", "
+        )
+
         if (language == LanguageMode.ENGLISH || language == LanguageMode.BANGLISH) {
             text = text.replaceFirstChar { ch ->
                 if (ch.isLowerCase()) ch.titlecase() else ch.toString()
@@ -160,7 +165,7 @@ class AiCleanupEngine {
         val lastChar = text.last()
         val hasPunctuation = lastChar == '.' || lastChar == '!' || lastChar == '?' || lastChar == '।'
         if (!hasPunctuation) {
-            text += if (language == LanguageMode.BANGLA) "।" else "."
+            text += if (lastChar in '\u0980'..'\u09FF') "।" else "."
         }
 
         return text

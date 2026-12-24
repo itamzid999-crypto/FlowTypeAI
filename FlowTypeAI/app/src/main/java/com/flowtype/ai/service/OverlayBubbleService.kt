@@ -51,6 +51,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
+import android.app.NotificationManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -77,6 +81,10 @@ class OverlayBubbleService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
     private var bubbleParams: WindowManager.LayoutParams? = null
     private var popupView: ComposeView? = null
 
+    private var collectJob: Job? = null
+    private var confirmJob: Job? = null
+    private var inForeground = false
+
     private val _isPopupVisible = MutableStateFlow(false)
     private val _aiProcessing = MutableStateFlow(false)
     private val _processedText = MutableStateFlow("")
@@ -94,7 +102,13 @@ class OverlayBubbleService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
         speechManager = FlowSpeechManager(this)
         _isRunning.value = true
 
-        startAsForeground(isRecording = false)
+        try {
+            startAsForeground(isRecording = false)
+        } catch (_: Exception) {
+            Toast.makeText(this, "Allow microphone permission, then enable the bubble again.", Toast.LENGTH_LONG).show()
+            stopSelf()
+            return
+        }
 
         if (Settings.canDrawOverlays(this)) {
             showBubble()
@@ -119,7 +133,7 @@ class OverlayBubbleService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
                 openPopup()
             }
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -139,11 +153,15 @@ class OverlayBubbleService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
 
     private fun startAsForeground(isRecording: Boolean) {
         val notification = buildNotification(isRecording)
+        if (inForeground) {
+            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification)
+            return
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
                 NOTIFICATION_ID,
                 notification,
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
                 } else {
                     0
@@ -152,6 +170,7 @@ class OverlayBubbleService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
+        inForeground = true
     }
 
     private fun buildNotification(isRecording: Boolean): Notification {
@@ -293,7 +312,8 @@ class OverlayBubbleService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
             PixelFormat.TRANSLUCENT
         ).apply {
@@ -369,7 +389,7 @@ class OverlayBubbleService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
         startAsForeground(isRecording = true)
         speechManager.startListening(app.preferencesRepository.settings.value.selectedLanguage)
 
-        serviceScope.launch {
+        collectJob = serviceScope.launch {
             speechManager.state.collect { st ->
                 val current = app.preferencesRepository.settings.value
                 if (st.phase == RecognitionPhase.IDLE && st.finalText.isNotBlank() && _processedText.value.isBlank()) {
@@ -407,13 +427,33 @@ class OverlayBubbleService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
         language: LanguageMode,
         mode: CleanupMode
     ) {
-        val finalOutput = if (mode == CleanupMode.IMPROVED && processed.isNotBlank()) processed else raw
-        if (finalOutput.isBlank()) {
-            _statusNote.value = "Speak or wait for transcription before confirming."
-            return
+        if (confirmJob?.isActive == true) return
+        confirmJob = serviceScope.launch {
+            // Wait for the last words, then punctuate before inserting.
+            if (speechManager.state.value.phase == RecognitionPhase.LISTENING) speechManager.stopListening()
+            val done = withTimeoutOrNull(6_000) {
+                speechManager.state.first {
+                    it.phase == RecognitionPhase.IDLE || it.phase == RecognitionPhase.ERROR
+                }
+            } ?: speechManager.state.value
+            val spoken = done.finalText.ifBlank { done.partialText }.ifBlank { raw }
+            if (spoken.isBlank()) {
+                _statusNote.value = "No speech captured. Tap the mic and try again."
+                return@launch
+            }
+            val current = app.preferencesRepository.settings.value
+            val finalOutput = if (mode != CleanupMode.IMPROVED) spoken
+                else _processedText.value.ifBlank {
+                    app.aiCleanupEngine.process(
+                        spoken, language, mode, current.aiCleanupEnabled,
+                        current.allowCloudProcessing, current.proxyBaseUrl
+                    ).text
+                }
+            insertAndClose(spoken, finalOutput, language, mode)
         }
+    }
 
-        speechManager.stopListening()
+    private fun insertAndClose(raw: String, finalOutput: String, language: LanguageMode, mode: CleanupMode) {
         startAsForeground(isRecording = false)
 
         val insertResult = FlowTypeAccessibilityService.insertIntoFocusedField(this, finalOutput)
@@ -437,12 +477,15 @@ class OverlayBubbleService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
         )
 
         Toast.makeText(this, feedback, Toast.LENGTH_SHORT).show()
-        speechManager.cancel()
         closePopup()
     }
 
     private fun closePopup() {
         _isPopupVisible.value = false
+        collectJob?.cancel()
+        confirmJob?.cancel()
+        _aiProcessing.value = false
+        speechManager.cancel()
         removePopup()
     }
 

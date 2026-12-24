@@ -34,7 +34,7 @@ class FlowTypeAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event == null) return
+        if (event == null || event.packageName == packageName) return
         val source = event.source ?: return
         if (source.isEditable && source.isFocused) {
             lastEditableNodeRef = WeakReference(source)
